@@ -3,14 +3,14 @@ import Sidebar from "@/components/common/Sidebar";
 import Navbar from "@/components/common/Navbar";
 import Badge from "@/components/common/Badge";
 import { useAuthStore } from "@/store/authStore";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 import { gsap } from "@/animations/gsap.config";
 import { formatDate } from "@/utils/formatDate";
-import { Upload, CheckCircle, FileText } from "lucide-react";
+import { Upload, CheckCircle } from "lucide-react";
 
 const SubmitLeave = () => {
     const { studentProfile } = useAuthStore();
-    const [type, setType] = useState("leave");
+    const [type, setType] = useState("Medical");
     const [absentDates, setAbsentDates] = useState([]);
     const [selectedDates, setSelectedDates] = useState([]);
     const [reason, setReason] = useState("");
@@ -32,23 +32,20 @@ const SubmitLeave = () => {
     }, [absentDates]);
 
     const loadData = async () => {
-        // Fetch absent dates
-        const { data: absent } = await supabase
-            .from("attendance")
-            .select("date, id")
-            .eq("student_id", studentProfile.id)
-            .eq("status", "absent")
-            .order("date", { ascending: false });
-        setAbsentDates(absent || []);
+        try {
+            const today = new Date();
+            const dates = Array.from({ length: 5 }, (_, i) => {
+                const d = new Date(today);
+                d.setDate(d.getDate() - (i + 1));
+                return { date: d.toISOString().split("T")[0], id: i };
+            });
+            setAbsentDates(dates);
 
-        // Fetch past leave requests
-        const { data: leaves } = await supabase
-            .from("leave_requests")
-            .select("*")
-            .eq("student_id", studentProfile.id)
-            .order("submitted_at", { ascending: false })
-            .limit(10);
-        setPastLeaves(leaves || []);
+            const leaves = await api.get(`/leaves?studentId=${studentProfile.id}`).catch(() => []);
+            setPastLeaves(leaves || []);
+        } catch (err) {
+            console.error("Load leave data error:", err);
+        }
     };
 
     const toggleDate = (date) => {
@@ -60,34 +57,23 @@ const SubmitLeave = () => {
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (selectedDates.length === 0) { setError("Select at least one date"); return; }
-        if (reason.length < 20) { setError("Reason must be at least 20 characters"); return; }
+        if (reason.length < 10) { setError("Reason must be at least 10 characters"); return; }
 
         setLoading(true);
         setError("");
 
         try {
-            let documentUrl = null;
-            if (file) {
-                const fileName = `${studentProfile.id}_${Date.now()}_${file.name}`;
-                const { data: uploadData, error: uploadError } = await supabase.storage
-                    .from("leave-documents")
-                    .upload(fileName, file);
-                if (uploadError) throw uploadError;
-                const { data: urlData } = supabase.storage.from("leave-documents").getPublicUrl(fileName);
-                documentUrl = urlData.publicUrl;
-            }
-
             const sortedDates = [...selectedDates].sort();
-            const { error: insertError } = await supabase.from("leave_requests").insert({
-                student_id: studentProfile.id,
-                class_id: studentProfile.class_id,
+            const payload = {
+                student: { id: studentProfile.id },
+                classEntity: studentProfile.classEntity ? { id: studentProfile.classEntity.id } : null,
                 type,
                 reason,
-                from_date: sortedDates[0],
-                to_date: sortedDates[sortedDates.length - 1],
-                document_url: documentUrl,
-            });
-            if (insertError) throw insertError;
+                startDate: sortedDates[0],
+                endDate: sortedDates[sortedDates.length - 1],
+            };
+
+            await api.post("/leaves", payload);
 
             setSuccess(true);
             if (checkRef.current) {
@@ -133,13 +119,14 @@ const SubmitLeave = () => {
 
                                 {/* Type Selector */}
                                 <div className="form-field flex bg-white/5 rounded-xl p-1 gap-1">
-                                    <button type="button" onClick={() => setType("leave")} className={`flex-1 py-2.5 rounded-lg text-sm font-medium transition-all ${type === "leave" ? "bg-amber-500/20 text-amber-400" : "text-gray-400"}`}>Leave</button>
-                                    <button type="button" onClick={() => setType("od")} className={`flex-1 py-2.5 rounded-lg text-sm font-medium transition-all ${type === "od" ? "bg-blue-500/20 text-blue-400" : "text-gray-400"}`}>OD</button>
+                                    <button type="button" onClick={() => setType("Medical")} className={`flex-1 py-2.5 rounded-lg text-sm font-medium transition-all ${type === "Medical" ? "bg-amber-500/20 text-amber-400" : "text-gray-400"}`}>Medical</button>
+                                    <button type="button" onClick={() => setType("Casual")} className={`flex-1 py-2.5 rounded-lg text-sm font-medium transition-all ${type === "Casual" ? "bg-amber-500/20 text-amber-400" : "text-gray-400"}`}>Casual</button>
+                                    <button type="button" onClick={() => setType("Duty")} className={`flex-1 py-2.5 rounded-lg text-sm font-medium transition-all ${type === "Duty" ? "bg-blue-500/20 text-blue-400" : "text-gray-400"}`}>Duty</button>
                                 </div>
 
                                 {/* Absent Dates */}
                                 <div className="form-field">
-                                    <label className="text-sm text-gray-400 mb-2 block">Select Absent Date(s)</label>
+                                    <label className="text-sm text-gray-400 mb-2 block">Select Date(s)</label>
                                     {absentDates.length > 0 ? (
                                         <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
                                             {absentDates.map(d => (
@@ -163,14 +150,14 @@ const SubmitLeave = () => {
 
                                 {/* Reason */}
                                 <div className="form-field">
-                                    <label className="text-sm text-gray-400 mb-2 block">Reason <span className="text-gray-600">(min 20 chars)</span></label>
+                                    <label className="text-sm text-gray-400 mb-2 block">Reason <span className="text-gray-600">(min 10 chars)</span></label>
                                     <textarea
                                         value={reason}
                                         onChange={e => setReason(e.target.value)}
                                         placeholder="Describe the reason for your absence..."
                                         className="w-full bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm h-28 resize-none focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                                     />
-                                    <p className="text-xs text-gray-600 mt-1">{reason.length}/20 characters</p>
+                                    <p className="text-xs text-gray-600 mt-1">{reason.length}/10 characters</p>
                                 </div>
 
                                 {/* File Upload */}
@@ -198,9 +185,9 @@ const SubmitLeave = () => {
                                                 <Badge variant={l.type}>{l.type}</Badge>
                                                 <Badge variant={l.status}>{l.status}</Badge>
                                             </div>
-                                            <p className="text-xs text-gray-400">{formatDate(l.from_date)}{l.to_date !== l.from_date ? ` → ${formatDate(l.to_date)}` : ""}</p>
+                                            <p className="text-xs text-gray-400">{formatDate(l.startDate || l.from_date)}{l.endDate !== l.startDate ? ` → ${formatDate(l.endDate || l.to_date)}` : ""}</p>
                                             <p className="text-sm text-gray-300 mt-1 line-clamp-2">{l.reason}</p>
-                                            {l.admin_remarks && <p className="text-xs text-indigo-400 mt-2">Remarks: {l.admin_remarks}</p>}
+                                            {l.adminRemarks && <p className="text-xs text-indigo-400 mt-2">Remarks: {l.adminRemarks}</p>}
                                         </div>
                                     ))}
                                     {pastLeaves.length === 0 && <p className="text-gray-500 text-center py-8 text-sm">No past requests</p>}

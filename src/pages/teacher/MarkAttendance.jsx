@@ -3,7 +3,7 @@ import Sidebar from "@/components/common/Sidebar";
 import Navbar from "@/components/common/Navbar";
 import Badge from "@/components/common/Badge";
 import { useAuthStore } from "@/store/authStore";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 import { gsap } from "@/animations/gsap.config";
 import { getToday } from "@/utils/formatDate";
 import { Save, CheckCircle } from "lucide-react";
@@ -11,7 +11,8 @@ import { Save, CheckCircle } from "lucide-react";
 const statusColors = {
     present: "bg-green-500 text-white",
     absent: "bg-red-500 text-white",
-    od: "bg-blue-500 text-white",
+    late: "bg-yellow-500 text-white",
+    excused: "bg-blue-500 text-white",
 };
 
 const MarkAttendance = () => {
@@ -38,46 +39,40 @@ const MarkAttendance = () => {
     }, [students]);
 
     const loadData = async () => {
-        const { data: assignments } = await supabase
-            .from("class_teacher_assignments")
-            .select("*, classes(id, name, code)")
-            .eq("teacher_id", user.id)
-            .limit(1);
+        try {
+            const assignments = await api.get(`/assignments?teacherId=${user.id}`);
+            if (!assignments || !assignments.length) return;
+            const cls = assignments[0].classEntity;
+            if (!cls) return;
+            setClassInfo(cls);
 
-        if (!assignments?.length) return;
-        const cls = assignments[0].classes;
-        setClassInfo(cls);
+            const studentList = await api.get(`/students?classId=${cls.id}`);
+            setStudents(studentList || []);
 
-        const { data: studentList } = await supabase
-            .from("students")
-            .select("id, roll_no, name, gender")
-            .eq("class_id", cls.id)
-            .order("roll_no");
-        setStudents(studentList || []);
+            const existing = await api.get(`/attendance?classId=${cls.id}&date=${date}`).catch(() => []);
 
-        // Check existing attendance
-        const { data: existing } = await supabase
-            .from("attendance")
-            .select("*")
-            .eq("class_id", cls.id)
-            .eq("date", date);
-
-        if (existing?.length > 0) {
-            setEditMode(true);
-            const map = {};
-            existing.forEach(a => { map[a.student_id] = a.status; });
-            setAttendance(map);
-        } else {
-            setEditMode(false);
-            const map = {};
-            (studentList || []).forEach(s => { map[s.id] = "absent"; });
-            setAttendance(map);
+            if (existing && existing.length > 0) {
+                setEditMode(true);
+                const map = {};
+                existing.forEach(a => {
+                    const sId = a.student?.id || a.student_id;
+                    map[sId] = a.status?.toLowerCase() || "absent";
+                });
+                setAttendance(map);
+            } else {
+                setEditMode(false);
+                const map = {};
+                (studentList || []).forEach(s => { map[s.id] = "absent"; });
+                setAttendance(map);
+            }
+            setSaved(false);
+        } catch (err) {
+            console.error("Load data error:", err);
         }
-        setSaved(false);
     };
 
     const toggleStatus = (studentId) => {
-        const order = ["absent", "present", "od"];
+        const order = ["absent", "present", "late", "excused"];
         const current = attendance[studentId] || "absent";
         const next = order[(order.indexOf(current) + 1) % order.length];
         setAttendance(prev => ({ ...prev, [studentId]: next }));
@@ -88,16 +83,13 @@ const MarkAttendance = () => {
         setLoading(true);
         try {
             const records = students.map(s => ({
-                student_id: s.id,
-                class_id: classInfo.id,
-                teacher_id: user.id,
+                studentId: s.id,
+                classId: classInfo.id,
                 date,
-                status: attendance[s.id] || "absent",
+                status: (attendance[s.id] || "absent").toUpperCase(),
+                markedBy: user.id,
             }));
-            const { error } = await supabase
-                .from("attendance")
-                .upsert(records, { onConflict: "student_id,class_id,date" });
-            if (error) throw error;
+            await api.post("/attendance", records);
             setSaved(true);
 
             if (btnRef.current) {
@@ -112,7 +104,7 @@ const MarkAttendance = () => {
     const stats = {
         present: Object.values(attendance).filter(v => v === "present").length,
         absent: Object.values(attendance).filter(v => v === "absent").length,
-        od: Object.values(attendance).filter(v => v === "od").length,
+        late: Object.values(attendance).filter(v => v === "late" || v === "excused").length,
     };
 
     return (
@@ -143,8 +135,8 @@ const MarkAttendance = () => {
                                     <p className="text-xs text-gray-400">Absent</p>
                                 </div>
                                 <div className="flex-1 bg-blue-500/10 rounded-xl p-3 text-center">
-                                    <p className="text-lg font-bold text-blue-400">{stats.od}</p>
-                                    <p className="text-xs text-gray-400">OD</p>
+                                    <p className="text-lg font-bold text-blue-400">{stats.late}</p>
+                                    <p className="text-xs text-gray-400">Late / Excused</p>
                                 </div>
                             </div>
 
@@ -163,14 +155,14 @@ const MarkAttendance = () => {
                                         <tbody>
                                             {students.map((s, i) => (
                                                 <tr key={s.id} ref={el => rowsRef.current[i] = el} className="border-b border-white/5 hover:bg-white/[0.02] transition-all">
-                                                    <td className="py-3 px-6 font-mono text-emerald-400">{s.roll_no}</td>
+                                                    <td className="py-3 px-6 font-mono text-emerald-400">{s.rollNo || s.roll_no}</td>
                                                     <td className="py-3 px-6">{s.name}</td>
                                                     <td className="py-3 px-6"><Badge variant={s.gender}>{s.gender}</Badge></td>
                                                     <td className="py-3 px-6">
                                                         <div className="flex justify-center">
                                                             <button
                                                                 onClick={() => toggleStatus(s.id)}
-                                                                className={`px-5 py-2 rounded-xl font-medium text-sm transition-all duration-200 min-w-[80px] ${statusColors[attendance[s.id] || "absent"]} hover:scale-105`}
+                                                                className={`px-5 py-2 rounded-xl font-medium text-sm transition-all duration-200 min-w-[90px] ${statusColors[attendance[s.id] || "absent"]} hover:scale-105`}
                                                             >
                                                                 {(attendance[s.id] || "absent").toUpperCase()}
                                                             </button>

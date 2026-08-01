@@ -4,7 +4,7 @@ import Navbar from "@/components/common/Navbar";
 import Modal from "@/components/common/Modal";
 import Badge from "@/components/common/Badge";
 import { useStudentStore } from "@/store/studentStore";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 import { gsap } from "@/animations/gsap.config";
 import { Plus, Pencil, Trash2, Search, Download } from "lucide-react";
 
@@ -34,9 +34,13 @@ const ManageStudents = () => {
     }, [students]);
 
     const loadMeta = async () => {
-        const [c, d] = await Promise.all([supabase.from("classes").select("*"), supabase.from("departments").select("*")]);
-        setClasses(c.data || []);
-        setDepartments(d.data || []);
+        try {
+            const [c, d] = await Promise.all([api.get("/classes"), api.get("/departments")]);
+            setClasses(c || []);
+            setDepartments(d || []);
+        } catch (err) {
+            console.error("Error loading classes and departments:", err);
+        }
     };
 
     const handleSubmit = async (e) => {
@@ -61,7 +65,19 @@ const ManageStudents = () => {
 
     const handleEdit = (s) => {
         setEditing(s);
-        setForm({ roll_no: s.roll_no, name: s.name, email: s.email, gender: s.gender, phone: s.phone || "", class_id: s.class_id || "", department_id: s.department_id || "", dob: s.dob || "", address: s.address || "", guardian_name: s.guardian_name || "", guardian_phone: s.guardian_phone || "" });
+        setForm({
+            roll_no: s.rollNo || s.roll_no || "",
+            name: s.name || "",
+            email: s.email || "",
+            gender: s.gender || "male",
+            phone: s.phone || "",
+            class_id: s.classEntity?.id || s.class_id || "",
+            department_id: s.department?.id || s.department_id || "",
+            dob: s.dob || "",
+            address: s.address || "",
+            guardian_name: s.guardianName || s.guardian_name || "",
+            guardian_phone: s.guardianPhone || s.guardian_phone || ""
+        });
         setShowModal(true);
     };
 
@@ -72,7 +88,7 @@ const ManageStudents = () => {
 
     const exportCSV = () => {
         const headers = ["Roll No", "Name", "Gender", "Email", "Class", "Phone"];
-        const rows = filtered.map(s => [s.roll_no, s.name, s.gender, s.email, s.classes?.name || "", s.phone || ""]);
+        const rows = filtered.map(s => [s.rollNo || s.roll_no, s.name, s.gender, s.email, s.classEntity?.name || s.classes?.name || "", s.phone || ""]);
         const csv = [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
         const blob = new Blob([csv], { type: "text/csv" });
         const url = URL.createObjectURL(blob);
@@ -83,9 +99,11 @@ const ManageStudents = () => {
     };
 
     const filtered = students.filter(s => {
-        const matchSearch = !search || s.name?.toLowerCase().includes(search.toLowerCase()) || s.roll_no?.toLowerCase().includes(search.toLowerCase());
-        const matchClass = !filterClass || s.class_id === filterClass;
-        const matchGender = !filterGender || s.gender === filterGender;
+        const rollNoStr = s.rollNo || s.roll_no || "";
+        const matchSearch = !search || s.name?.toLowerCase().includes(search.toLowerCase()) || rollNoStr.toLowerCase().includes(search.toLowerCase());
+        const currentClassId = s.classEntity?.id || s.class_id;
+        const matchClass = !filterClass || currentClassId === filterClass;
+        const matchGender = !filterGender || s.gender?.toLowerCase() === filterGender.toLowerCase();
         return matchSearch && matchClass && matchGender;
     });
 
@@ -134,11 +152,11 @@ const ManageStudents = () => {
                                 <tbody>
                                     {filtered.map((s, i) => (
                                         <tr key={s.id} ref={el => cardsRef.current[i] = el} className="border-b border-white/5 hover:bg-white/[0.02] transition-all">
-                                            <td className="py-4 px-6 font-mono text-amber-400">{s.roll_no}</td>
+                                            <td className="py-4 px-6 font-mono text-amber-400">{s.rollNo || s.roll_no}</td>
                                             <td className="py-4 px-6">{s.name}</td>
                                             <td className="py-4 px-6"><Badge variant={s.gender}>{s.gender}</Badge></td>
                                             <td className="py-4 px-6 text-gray-400">{s.email}</td>
-                                            <td className="py-4 px-6 text-gray-300">{s.classes?.name || "—"}</td>
+                                            <td className="py-4 px-6 text-gray-300">{s.classEntity?.name || s.classes?.name || "—"}</td>
                                             <td className="py-4 px-6">
                                                 <div className="flex gap-2">
                                                     <button onClick={() => handleEdit(s)} className="p-2 rounded-lg hover:bg-blue-500/10 text-blue-400 transition-all"><Pencil size={16} /></button>
@@ -163,9 +181,9 @@ const ManageStudents = () => {
                         <input placeholder="Full Name" required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50" />
                         <input type="email" placeholder="Email" required value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50" />
                         <select value={form.gender} onChange={e => setForm({ ...form, gender: e.target.value })} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none">
-                            <option value="male">Male</option>
-                            <option value="female">Female</option>
-                            <option value="other">Other</option>
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
+                            <option value="Other">Other</option>
                         </select>
                         <input placeholder="Phone" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50" />
                         <input type="date" placeholder="Date of Birth" value={form.dob} onChange={e => setForm({ ...form, dob: e.target.value })} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50" />

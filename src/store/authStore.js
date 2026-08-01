@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 
 export const useAuthStore = create((set) => ({
     user: null,
@@ -8,51 +8,56 @@ export const useAuthStore = create((set) => ({
     loading: true,
 
     initialize: async () => {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-            const { data: profile } = await supabase
-                .from("profiles").select("*").eq("id", session.user.id).single();
-            set({ user: session.user, profile, loading: false });
+        const token = localStorage.getItem("token");
+        const savedUser = localStorage.getItem("user");
+        const savedProfile = localStorage.getItem("profile");
+        const savedStudent = localStorage.getItem("studentProfile");
+
+        if (token && savedProfile) {
+            set({
+                user: savedUser ? JSON.parse(savedUser) : null,
+                profile: JSON.parse(savedProfile),
+                studentProfile: savedStudent ? JSON.parse(savedStudent) : null,
+                loading: false,
+            });
         } else {
             set({ loading: false });
         }
     },
 
-    // Admin/Teacher login via Supabase Auth
+    // Admin/Teacher login via Spring Boot REST API
     loginWithEmail: async (email, password) => {
-        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        const { data: profile } = await supabase
-            .from("profiles").select("*").eq("id", data.user.id).single();
+        const data = await api.post("/auth/login", { email, password });
+        
+        localStorage.setItem("token", data.token);
+        const profile = { id: data.id, role: data.role, name: data.name, email: data.email };
+        localStorage.setItem("profile", JSON.stringify(profile));
+        localStorage.setItem("user", JSON.stringify({ id: data.id, email: data.email }));
+        localStorage.removeItem("studentProfile");
 
-        if (!profile) {
-            console.error("DEBUG: User authenticated but no profile found in 'profiles' table.");
-            console.error("Copy this ID to your SQL Editor:", data.user.id);
-            await supabase.auth.signOut();
-            throw new Error(`Profile not found for ID: ${data.user.id}. Please add this ID to your 'profiles' table.`);
-        }
-
-        set({ user: data.user, profile });
+        set({ user: { id: data.id, email: data.email }, profile, studentProfile: null });
         return profile;
     },
 
-    // Student login via roll_no + name + gender + email (no Supabase Auth required)
+    // Student login via rollNo + name + gender + email
     loginStudent: async ({ rollNo, name, gender, email }) => {
-        const { data, error } = await supabase
-            .from("students")
-            .select("*, classes(name, code)")
-            .eq("roll_no", rollNo)
-            .eq("name", name)
-            .eq("gender", gender)
-            .eq("email", email)
-            .single();
-        if (error || !data) throw new Error("Invalid credentials");
-        set({ studentProfile: data, profile: { role: "student", name: data.name } });
-        return data;
+        const data = await api.post("/auth/student-login", { rollNo, name, gender, email });
+
+        localStorage.setItem("token", data.token);
+        const profile = { role: "student", name: data.name, id: data.id };
+        localStorage.setItem("profile", JSON.stringify(profile));
+        localStorage.setItem("studentProfile", JSON.stringify(data.studentProfile));
+        localStorage.removeItem("user");
+
+        set({ studentProfile: data.studentProfile, profile, user: null });
+        return data.studentProfile;
     },
 
     logout: async () => {
-        await supabase.auth.signOut();
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+        localStorage.removeItem("profile");
+        localStorage.removeItem("studentProfile");
         set({ user: null, profile: null, studentProfile: null });
     },
 }));

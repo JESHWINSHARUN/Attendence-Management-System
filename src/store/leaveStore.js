@@ -1,35 +1,42 @@
 import { create } from "zustand";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 
-export const useLeaveStore = create((set, get) => ({
+export const useLeaveStore = create((set) => ({
     leaves: [],
     loading: false,
 
     fetchLeaves: async (filters = {}) => {
         set({ loading: true });
-        let query = supabase.from("leave_overview").select("*").order("submitted_at", { ascending: false });
-        if (filters.status) query = query.eq("status", filters.status);
-        if (filters.type) query = query.eq("type", filters.type);
-        if (filters.classId) query = query.eq("class_id", filters.classId);
-        const { data } = await query;
-        set({ leaves: data || [], loading: false });
-        return data;
+        try {
+            const queryParams = new URLSearchParams();
+            if (filters.status) queryParams.append("status", filters.status);
+            if (filters.studentId) queryParams.append("studentId", filters.studentId);
+            
+            const query = queryParams.toString() ? `?${queryParams.toString()}` : "";
+            const data = await api.get(`/leaves${query}`);
+            set({ leaves: data || [], loading: false });
+            return data;
+        } catch (err) {
+            set({ loading: false });
+            console.error("Fetch leaves error:", err);
+            return [];
+        }
     },
 
     submitLeave: async (leave) => {
-        const { data, error } = await supabase.from("leave_requests").insert(leave).select().single();
-        if (error) throw error;
+        const data = await api.post("/leaves", leave);
         set((state) => ({ leaves: [data, ...state.leaves] }));
         return data;
     },
 
     updateLeaveStatus: async (id, status, reviewerId, remarks = "") => {
-        const { error } = await supabase.from("leave_requests").update({
-            status, reviewed_by: reviewerId, reviewed_at: new Date().toISOString(), admin_remarks: remarks,
-        }).eq("id", id);
-        if (error) throw error;
+        const data = await api.patch(`/leaves/${id}/status`, {
+            status,
+            reviewerId,
+            remarks,
+        });
         set((state) => ({
-            leaves: state.leaves.map(l => l.id === id ? { ...l, status, admin_remarks: remarks } : l),
+            leaves: state.leaves.map(l => l.id === id ? data : l),
         }));
     },
 }));

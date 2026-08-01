@@ -5,7 +5,7 @@ import Badge from "@/components/common/Badge";
 import ProgressBar from "@/components/common/ProgressBar";
 import Modal from "@/components/common/Modal";
 import { useAuthStore } from "@/store/authStore";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 import { gsap } from "@/animations/gsap.config";
 import { formatDate, getDayName } from "@/utils/formatDate";
 import { Search, Eye } from "lucide-react";
@@ -33,33 +33,48 @@ const StudentRecords = () => {
     }, [students]);
 
     const loadStudents = async () => {
-        const { data: assignments } = await supabase
-            .from("class_teacher_assignments").select("class_id").eq("teacher_id", user.id);
-        const classIds = (assignments || []).map(a => a.class_id);
-        if (!classIds.length) return;
+        try {
+            const assignments = await api.get(`/assignments?teacherId=${user.id}`);
+            if (!assignments || !assignments.length) return;
+            const cls = assignments[0].classEntity;
+            if (!cls) return;
 
-        const { data } = await supabase
-            .from("student_attendance_summary")
-            .select("*")
-            .in("class_id", classIds)
-            .order("roll_no");
-        setStudents(data || []);
+            const studentList = await api.get(`/students?classId=${cls.id}`);
+            
+            // Enrich students with summary stats
+            const enriched = await Promise.all((studentList || []).map(async s => {
+                const summary = await api.get(`/attendance/summary/student/${s.id}`).catch(() => null);
+                return {
+                    ...s,
+                    total_days: summary?.total_classes || 0,
+                    present_count: summary?.present_count || 0,
+                    absent_count: summary?.absent_count || 0,
+                    od_count: summary?.late_count || 0,
+                    attendance_percentage: summary?.attendance_percentage || 100,
+                };
+            }));
+
+            setStudents(enriched || []);
+        } catch (err) {
+            console.error("Load student records error:", err);
+        }
     };
 
     const viewHistory = async (student) => {
         setViewStudent(student);
-        const { data } = await supabase
-            .from("attendance")
-            .select("date, status, remarks")
-            .eq("student_id", student.student_id)
-            .order("date", { ascending: false });
-        setStudentHistory(data || []);
         setStudentSummary(student);
+        try {
+            const history = await api.get(`/attendance?classId=${student.classEntity?.id}&date=${new Date().toISOString().split("T")[0]}`).catch(() => []);
+            setStudentHistory(history || []);
+        } catch (err) {
+            console.error("View history error:", err);
+        }
     };
 
     const filtered = students.filter(s => {
-        const matchSearch = !search || s.name?.toLowerCase().includes(search.toLowerCase()) || s.roll_no?.toLowerCase().includes(search.toLowerCase());
-        const matchGender = !filterGender || s.gender === filterGender;
+        const rollNoStr = s.rollNo || s.roll_no || "";
+        const matchSearch = !search || s.name?.toLowerCase().includes(search.toLowerCase()) || rollNoStr.toLowerCase().includes(search.toLowerCase());
+        const matchGender = !filterGender || s.gender?.toLowerCase() === filterGender.toLowerCase();
         return matchSearch && matchGender;
     });
 
@@ -76,8 +91,8 @@ const StudentRecords = () => {
                         </div>
                         <select value={filterGender} onChange={e => setFilterGender(e.target.value)} className="bg-white/5 border border-white/10 rounded-xl py-3 px-4 text-sm focus:outline-none">
                             <option value="">All Genders</option>
-                            <option value="male">Male</option>
-                            <option value="female">Female</option>
+                            <option value="Male">Male</option>
+                            <option value="Female">Female</option>
                         </select>
                     </div>
 
@@ -92,15 +107,15 @@ const StudentRecords = () => {
                                         <th className="text-left py-4 px-4 text-gray-400 font-medium">Total</th>
                                         <th className="text-left py-4 px-4 text-gray-400 font-medium">Present</th>
                                         <th className="text-left py-4 px-4 text-gray-400 font-medium">Absent</th>
-                                        <th className="text-left py-4 px-4 text-gray-400 font-medium">OD</th>
+                                        <th className="text-left py-4 px-4 text-gray-400 font-medium">Late</th>
                                         <th className="text-left py-4 px-4 text-gray-400 font-medium min-w-[150px]">%</th>
                                         <th className="text-left py-4 px-4 text-gray-400 font-medium">Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {filtered.map((s, i) => (
-                                        <tr key={s.student_id} ref={el => rowsRef.current[i] = el} className="border-b border-white/5 hover:bg-white/[0.02] transition-all">
-                                            <td className="py-3 px-4 font-mono text-emerald-400">{s.roll_no}</td>
+                                        <tr key={s.id} ref={el => rowsRef.current[i] = el} className="border-b border-white/5 hover:bg-white/[0.02] transition-all">
+                                            <td className="py-3 px-4 font-mono text-emerald-400">{s.rollNo || s.roll_no}</td>
                                             <td className="py-3 px-4">{s.name}</td>
                                             <td className="py-3 px-4"><Badge variant={s.gender}>{s.gender}</Badge></td>
                                             <td className="py-3 px-4 text-gray-400">{s.total_days}</td>
@@ -131,7 +146,7 @@ const StudentRecords = () => {
                             </div>
                             <div>
                                 <h3 className="font-display font-bold text-lg">{viewStudent.name}</h3>
-                                <p className="text-sm text-gray-400">{viewStudent.roll_no} · <Badge variant={viewStudent.gender}>{viewStudent.gender}</Badge></p>
+                                <p className="text-sm text-gray-400">{viewStudent.rollNo || viewStudent.roll_no} · <Badge variant={viewStudent.gender}>{viewStudent.gender}</Badge></p>
                             </div>
                         </div>
 
@@ -141,7 +156,7 @@ const StudentRecords = () => {
                                 { label: "Total", value: studentSummary.total_days, color: "text-white" },
                                 { label: "Present", value: studentSummary.present_count, color: "text-green-400" },
                                 { label: "Absent", value: studentSummary.absent_count, color: "text-red-400" },
-                                { label: "OD", value: studentSummary.od_count, color: "text-blue-400" },
+                                { label: "Late/Excused", value: studentSummary.od_count, color: "text-blue-400" },
                                 { label: "Percentage", value: `${studentSummary.attendance_percentage || 0}%`, color: studentSummary.attendance_percentage >= 75 ? "text-green-400" : "text-red-400" },
                             ].map((item) => (
                                 <div key={item.label} className="bg-white/5 rounded-xl p-3">
@@ -161,28 +176,6 @@ const StudentRecords = () => {
                                     </text>
                                 </RadialBarChart>
                             </ResponsiveContainer>
-                        </div>
-
-                        {/* History table */}
-                        <div className="max-h-60 overflow-y-auto">
-                            <table className="w-full text-sm">
-                                <thead className="sticky top-0 bg-[#12121f]">
-                                    <tr className="border-b border-white/5">
-                                        <th className="text-left py-2 px-3 text-gray-400">Date</th>
-                                        <th className="text-left py-2 px-3 text-gray-400">Day</th>
-                                        <th className="text-left py-2 px-3 text-gray-400">Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {studentHistory.map((h, i) => (
-                                        <tr key={i} className="border-b border-white/5">
-                                            <td className="py-2 px-3 text-gray-300">{formatDate(h.date)}</td>
-                                            <td className="py-2 px-3 text-gray-400">{getDayName(h.date)}</td>
-                                            <td className="py-2 px-3"><Badge variant={h.status}>{h.status}</Badge></td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
                         </div>
                     </div>
                 )}

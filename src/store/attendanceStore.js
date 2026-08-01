@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { supabase } from "@/lib/supabase";
+import { api } from "@/lib/api";
 
 export const useAttendanceStore = create((set, get) => ({
     attendance: [],
@@ -8,30 +8,24 @@ export const useAttendanceStore = create((set, get) => ({
 
     fetchAttendance: async (classId, date) => {
         set({ loading: true });
-        const { data, error } = await supabase
-            .from("attendance")
-            .select("*, students(roll_no, name, gender)")
-            .eq("class_id", classId)
-            .eq("date", date)
-            .order("students(roll_no)");
-        set({ attendance: data || [], loading: false });
-        return data;
+        try {
+            const data = await api.get(`/attendance?classId=${classId}&date=${date}`);
+            set({ attendance: data || [], loading: false });
+            return data;
+        } catch (err) {
+            set({ loading: false });
+            console.error("Fetch attendance error:", err);
+            return [];
+        }
     },
 
     markAttendance: async (records) => {
-        const { data, error } = await supabase
-            .from("attendance")
-            .upsert(records, { onConflict: "student_id,class_id,date" });
-        if (error) throw error;
+        const data = await api.post("/attendance", records);
         return data;
     },
 
     updateAttendanceStatus: async (id, status) => {
-        const { error } = await supabase
-            .from("attendance")
-            .update({ status })
-            .eq("id", id);
-        if (error) throw error;
+        await api.patch(`/attendance/${id}`, { status });
         const attendance = get().attendance.map(a =>
             a.id === id ? { ...a, status } : a
         );
@@ -39,22 +33,13 @@ export const useAttendanceStore = create((set, get) => ({
     },
 
     fetchClassDailySummary: async (classId, date) => {
-        const { data } = await supabase
-            .from("class_daily_summary")
-            .select("*")
-            .eq("class_id", classId)
-            .eq("date", date)
-            .single();
+        const data = await api.get(`/attendance/summary/daily?classId=${classId}&date=${date}`);
         set({ summary: data });
         return data;
     },
 
     fetchStudentAttendanceSummary: async (studentId) => {
-        const { data } = await supabase
-            .from("student_attendance_summary")
-            .select("*")
-            .eq("student_id", studentId)
-            .single();
+        const data = await api.get(`/attendance/summary/student/${studentId}`);
         return data;
     },
 }));
